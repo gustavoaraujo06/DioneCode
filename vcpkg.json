@@ -1,0 +1,15 @@
+{
+  "name": "dionecode",
+  "version-string": "0.1.0",
+  "description": "Agentic OpenRouter coding assistant on the dione UI kit.",
+  "dependencies": [
+    {
+      "name": "curl",
+      "default-features": false,
+      "features": [
+        "openssl"
+      ]
+    }
+  ],
+  "builtin-baseline": "ba9f458e205e02484b22de95132730525186b0ce"
+}

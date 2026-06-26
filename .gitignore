@@ -1,0 +1,77 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.opensdf
+*.sdf
+*.opendb
+*.vc.db
+*.vc.db-shm
+*.vc.db-wal
+*.APS
+*.CMake
+*.cacherepo
+
+# Build output directories
+x64/
+[Dd]ebug/
+[Rr]elease/
+[Dd]ebugPublic/
+[Rr]elWithDebInfo/
+[Dd]ebugMD/
+[Dd]ebugMDd/
+[Dd]ebugMT/
+[Dd]ebugMTd/
+DioneCode/x64/
+
+# Build intermediates
+*.tlog
+*.idb
+*.ilk
+*.pdb
+*.recipe
+*.lastbuildstate
+*.cache
+
+# vcpkg
+.vcpkg/
+vcpkg_installed/
+
+# Screenshots
+_shot_*.png
+
+# Claude
+.claude/scheduled_tasks.lock
