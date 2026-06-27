@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="DioneCode.vcxproj" />
+  <Project Path="DioneCode.vcxproj" Id="7c5ae6ae-40eb-4527-9281-4859e41158b1" />
 </Solution>

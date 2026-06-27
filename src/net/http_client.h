@@ -22,6 +22,8 @@ struct HttpResponse
     long        status = 0;   // HTTP status code (0 if the request never completed)
     std::string body;         // full body for non-streaming calls
     std::string error;        // non-empty on a transport/setup error
+    bool        cancelled = false; // caller aborted via onCancel (distinct from a
+                                   // clean caller-driven stop such as SSE "[DONE]")
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
 };
 

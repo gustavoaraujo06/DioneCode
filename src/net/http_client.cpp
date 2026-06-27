@@ -55,6 +55,13 @@ curl_slist* ApplyCommon(CURL* curl, const std::string& url,
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, ""); // allow gzip/deflate
     if (timeoutSec > 0)
         curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSec);
+    else
+    {
+        // Streaming (no total-time limit): guard against a connection that stalls
+        // or is kept open after the response, so a request can never hang forever.
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);  // bytes/sec floor
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);  // stalled 60s -> abort
+    }
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
 
     // Verify certificates against the Windows system root store (OpenSSL backend).
@@ -74,19 +81,27 @@ curl_slist* ApplyCommon(CURL* curl, const std::string& url,
 }
 
 HttpResponse Finish(CURL* curl, CURLcode code, curl_slist* list,
-                    std::string&& body, bool aborted)
+                    std::string&& body, bool aborted = false, bool userCancelled = false)
 {
     HttpResponse r;
     r.body = std::move(body);
-    if (code == CURLE_OK)
+
+    // A callback-driven stop (the SSE "[DONE]" sentinel or a user cancel) surfaces
+    // as CURLE_WRITE_ERROR / CURLE_ABORTED_BY_CALLBACK. Only treat it as a user
+    // cancellation when the caller actually asked to cancel; a clean "[DONE]" stop
+    // is a successful response.
+    const bool callerStopped =
+        aborted && (code == CURLE_WRITE_ERROR || code == CURLE_ABORTED_BY_CALLBACK);
+
+    if (code == CURLE_OK || (callerStopped && !userCancelled))
     {
         long status = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
         r.status = status;
     }
-    else if (aborted && (code == CURLE_WRITE_ERROR || code == CURLE_ABORTED_BY_CALLBACK))
+    else if (callerStopped && userCancelled)
     {
-        r.error = "cancelled";
+        r.cancelled = true;
     }
     else
     {
@@ -165,7 +180,8 @@ HttpResponse HttpClient::PostStream(const std::string& url, const std::string& r
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &pctx);
 
     CURLcode code = curl_easy_perform(curl);
-    return Finish(curl, code, list, std::string(), sctx.aborted);
+    bool userCancelled = onCancel && onCancel();
+    return Finish(curl, code, list, std::string(), sctx.aborted, userCancelled);
 }
 
 } // namespace dione::net

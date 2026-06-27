@@ -3,6 +3,7 @@
 #include "core/secret_store.h"
 #include "ui/widgets.h"
 #include "ui/style.h"
+#include "ui/theme.h"
 #include "IconsFontAwesome6.h"
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
@@ -265,7 +266,7 @@ void App::RenderSettings()
     // ---- Appearance ----
     ui::BeginGroupBox("Appearance", ImVec2(0, 0));
     {
-        if (ui::ColorEdit("Accent color", config_.accent)) { ApplyAccentFromConfig(); dirty = true; }
+        if (ui::ColorEdit("Accent color", config_.accent)) { ApplyAccentFromConfig(); ui::ApplyTheme(); dirty = true; }
     }
     ui::EndGroupBox();
     ImGui::Dummy(ImVec2(0, 8));

@@ -84,6 +84,14 @@ App::App()
 
     ApplyAccentFromConfig();
     SyncSettingsBuffers();
+
+    // Switching/creating a conversation must abandon any in-flight request so its
+    // tokens can't bleed into (or overwrite) the newly selected conversation.
+    chatView_.SetOnSwitch([this]
+    {
+        streaming_ = false;
+        worker_.Interrupt();
+    });
 }
 
 void App::Render()
@@ -205,7 +213,7 @@ void App::RenderRail()
 void App::RenderApprovalModal()
 {
     if (agentView_.Gate().HasPending())
-        ImGui::OpenPopup("##DioneCodeApproval");
+        ImGui::OpenPopup("Tool Approval##DioneCode");
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -261,8 +269,11 @@ void App::RenderApprovalModal()
 
 void App::PumpWorker()
 {
+    const uint64_t cur = worker_.Epoch();
     for (const auto& ev : worker_.Poll())
     {
+        if (ev.epoch != cur)
+            continue; // event from a superseded run — drop it
         switch (ev.type)
         {
         case core::EventType::Token:
@@ -329,7 +340,6 @@ void App::FlushConfigIfDue()
 void App::ApplyAccentFromConfig()
 {
     ui::SetAccent(ImVec4(config_.accent[0], config_.accent[1], config_.accent[2], 1.0f));
-    ui::ApplyTheme();
 }
 
 namespace {

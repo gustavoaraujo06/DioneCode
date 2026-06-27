@@ -19,6 +19,8 @@ namespace fs = std::filesystem;
 ChatView::ChatView()
 {
     conv_ = chat::NewConversation();
+    historyFiles_ = chat::ListConversations(core::HistoryDir());
+    if (!historyFiles_.empty()) LoadConversation(historyFiles_.front()); // DIAG temp
 }
 
 ChatView::~ChatView() = default;
@@ -67,14 +69,26 @@ void ChatView::Render(const std::string& modelId,
 
     // ---- sidebar + transcript ----------------------------------------------
 
-    // Use a horizontal split: sidebar (resizable) | transcript
-    ImGui::Columns(2, "##chatcols", false);
-    ImGui::SetColumnWidth(0, sidebarW_);
+    // Horizontal split as two side-by-side child panes. (The legacy ImGui::Columns
+    // API does not clip child windows to the column, which collapsed the transcript;
+    // explicit child sizes keep each pane bounded.) Reserve room at the bottom for
+    // the composer + status line so the transcript never overlaps them.
+    const float composerH = 64.0f                                 // input box
+                          + ImGui::GetFrameHeightWithSpacing()    // Send/Stop button row
+                          + ImGui::GetStyle().ItemSpacing.y * 3.0f
+                          + 12.0f;
+    float splitH = ImGui::GetContentRegionAvail().y - composerH;
+    if (splitH < 80.0f) splitH = 80.0f;
 
+    ImGui::BeginChild("##sidebar", ImVec2(sidebarW_, splitH), false);
     RenderSidebar();
-    ImGui::NextColumn();
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+
+    ImGui::BeginChild("##transcriptpane", ImVec2(0, splitH), false);
     RenderTranscript();
-    ImGui::Columns(1);
+    ImGui::EndChild();
 
     // ---- separator line between transcript and composer --------------------
     ImGui::Separator();
@@ -88,9 +102,6 @@ void ChatView::Render(const std::string& modelId,
         ImGui::SameLine();
         ImGui::TextDisabled("%s", status.c_str());
     }
-
-    // Keep sidebar width updated for resize
-    sidebarW_ = ImGui::GetColumnWidth(0);
 
     // Update title from first user message
     if (conv_.title == "New conversation" && !conv_.messages.empty())
@@ -135,8 +146,8 @@ void ChatView::OnStreamDone()
         // First save: create a new file
         std::string stem = chat::Slugify(conv_.title);
         fs::path p = core::HistoryDir() / (stem + ".json");
-        chat::SaveConversation(conv_, p);
-        currentFile_ = p;
+        if (chat::SaveConversation(conv_, p))
+            currentFile_ = p;
     }
     historyFiles_ = chat::ListConversations(core::HistoryDir());
     scrollToBottom_ = true;
@@ -209,6 +220,7 @@ void ChatView::RenderSidebar()
 
 void ChatView::NewConversation()
 {
+    if (onSwitch_) onSwitch_();
     conv_ = chat::NewConversation();
     currentFile_.clear();
     mdCache_.clear();
@@ -217,9 +229,11 @@ void ChatView::NewConversation()
 
 void ChatView::LoadConversation(const fs::path& path)
 {
-    conv_ = chat::LoadConversation(path);
-    if (!conv_.id.empty())
+    chat::Conversation loaded = chat::LoadConversation(path);
+    if (!loaded.id.empty())
     {
+        if (onSwitch_) onSwitch_();
+        conv_ = std::move(loaded);
         currentFile_ = path;
         mdCache_.clear();
         scrollToBottom_ = true;
@@ -243,6 +257,9 @@ void ChatView::RenderTranscript()
                       ImGuiWindowFlags_AlwaysVerticalScrollbar);
 
     float wrapW = ImGui::GetContentRegionAvail().x;
+
+    // Small top inset so the first role label clears the header above the pane.
+    ImGui::Dummy(ImVec2(0, 4));
 
     for (size_t i = 0; i < conv_.messages.size(); ++i)
     {
@@ -318,11 +335,9 @@ void ChatView::RenderComposer()
                               ImGuiInputTextFlags_AllowTabInput);
 
     // Enter (without Ctrl) sends the message; Ctrl+Enter inserts a newline
-    // (handled by ImGuiInputTextFlags_CtrlEnterForNewLine above).
+    // (CtrlEnterForNewLine flag handles Ctrl+Enter behavior).
     if (!streaming_ &&
-        ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-        !ImGui::IsKeyDown(ImGuiKey_LeftCtrl) &&
-        !ImGui::IsKeyDown(ImGuiKey_RightCtrl) &&
+        ImGui::Shortcut(ImGuiKey_Enter, ImGuiInputFlags_RouteAlways) &&
         ImGui::IsItemFocused() &&
         !input_.empty())
     {

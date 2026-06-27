@@ -1,15 +1,23 @@
 #pragma once
 
-// Agent / workspace view: configure the sandbox root, permission mode, and
-// enabled tools. Run the agent loop and see tool calls rendered as cards
-// in the transcript alongside the chat messages.
+// Agent view: a three-screen flow modelled on opencode / Claude Code.
+//   1. Workspaces   — a grid of folder cards; add a new folder or open one.
+//   2. Conversations — the chosen workspace's saved conversations (resume / new).
+//   3. Chat          — an agentic chat window: prompt -> tool-calling loop, with
+//                      tool calls rendered inline and the transcript persisted.
+//
+// The conversation (conv_) is the single source of truth for display, persistence
+// AND the API context sent to the agent loop each turn.
 
 #include "agent/agent_loop.h"
 #include "agent/permissions.h"
-#include "agent/workspace.h"
+#include "agent/workspace_store.h"
+#include "chat/conversation.h"
+#include "chat/markdown.h"
 #include "net/openrouter.h"
 
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -29,39 +37,75 @@ public:
     const agent::PermissionGate& Gate() const { return gate_; }
     agent::PermissionGate& Gate() { return gate_; }
 
-    // Called once per frame by App to drain the thread-safe event queue into
-    // the UI-thread-only eventLog_. Also detects agent completion.
+    // Called once per frame by App: drains the thread-safe event queue into the
+    // conversation and detects agent completion.
     void DrainEvents();
 
 private:
-    void RenderConfig();
-    void RenderToolLog();
+    enum class Screen { Workspaces, Conversations, Chat };
+
+    // ---- screens ----
+    void RenderWorkspaceGrid();
+    void RenderConversationList();
+    void RenderChatScreen();
+    void RenderTranscript();
+    void RenderComposer();
+    void RenderToolCallCard(const chat::ToolCall& tc, int idx);
+    void RenderSettingsPopup(agent::WorkspaceEntry& ws);
+
+    // ---- workspace ops ----
+    void AddWorkspaceFromPicker();
+    void OpenWorkspace(int index);
+    void RemoveWorkspace(int index);
+    void PersistWorkspaces();
+    agent::WorkspaceEntry* ActiveWorkspace();
+
+    // ---- conversation ops ----
+    void RefreshConversations();
+    void NewConversation();
+    void LoadConversationFile(const std::filesystem::path& path);
+    void SaveCurrentConversation();
+
+    // ---- agent turn ----
+    bool HandleComposerInput();
     void SendAgentMessage();
     void StopAgent();
+    void FinalizeTurn();
+    std::vector<net::ChatMessage> BuildApiMessages() const;
 
-    // Agent config
-    std::string workspaceRoot_ = "";
-    std::string systemPrompt_  = "You are a helpful coding assistant. You have access to file "
-                                  "tools and a shell to help the user accomplish their task.";
-    int maxIterations_ = 15;
-    int enabledToolsMask_ = 0xFF; // bitmask, all enabled by default
+    // ---- state ----
+    Screen screen_ = Screen::Workspaces;
 
-    // Agent state
-    agent::PermissionGate     gate_;
-    agent::Workspace          ws_;
-    std::string               agentInput_;  // user prompt / instruction
+    std::vector<agent::WorkspaceEntry> workspaces_;
+    int activeWs_ = -1;
 
-    // Thread-safe event queue: the agent thread writes here, the UI drains it.
-    std::mutex                       agentMtx_;
-    std::vector<agent::AgentEvent>   pendingEvents_;
-    std::vector<agent::AgentEvent>   eventLog_;  // UI-thread-only after DrainEvents
-    std::thread                      agentThread_;
-    std::atomic<bool>                agentCancel_{ false };
-    std::atomic<bool>                agentRunning_{ false };
+    // Conversation (single source of truth).
+    chat::Conversation                 conv_;
+    std::filesystem::path              currentConvFile_;
+    std::string                        input_;
+    bool                               scrollToBottom_ = false;
 
-    // Cached from last Render call for background send
+    struct ConvEntry { std::filesystem::path path; std::string title; };
+    std::vector<ConvEntry>             convFiles_;
+    std::filesystem::path              renamingConv_;
+    std::string                        renameBuf_;
+
+    struct MdCache { size_t contentLen = 0; std::vector<chat::Block> blocks; };
+    std::vector<MdCache>               mdCache_;
+
+    // Permission gate + agent worker thread.
+    agent::PermissionGate              gate_;
+    std::mutex                         agentMtx_;
+    std::vector<agent::AgentEvent>     pendingEvents_;
+    std::thread                        agentThread_;
+    std::atomic<bool>                  agentCancel_{ false };
+    std::atomic<bool>                  agentRunning_{ false };
+    std::atomic<bool>                  agentFinished_{ false };
+
+    // Cached from the last Render() for the background send.
     std::string        cachedApiKey_;
     net::RequestConfig cachedRequestCfg_;
+    bool               apiKeySet_ = false;
 };
 
 } // namespace dione::app

@@ -59,9 +59,14 @@ std::vector<Span> ParseInlineSpans(const std::string& line)
                 continue;
             }
         }
-        // Plain text: collect until next special char
+        // Plain text (or an unmatched delimiter): consume at least the current
+        // character, then run up to the next potential span start. Scanning from
+        // i + 1 guarantees forward progress even when line[i] is a '*' or '`' that
+        // did not open a complete span — e.g. a half-streamed "**bold" before its
+        // closing delimiter has arrived. Without this the loop never advances and
+        // the UI thread hangs while re-parsing partial markdown every frame.
         size_t next = line.size();
-        for (size_t j = i; j < line.size(); ++j)
+        for (size_t j = i + 1; j < line.size(); ++j)
         {
             if (line[j] == '*' || line[j] == '`')
             {
@@ -69,8 +74,7 @@ std::vector<Span> ParseInlineSpans(const std::string& line)
                 break;
             }
         }
-        if (next > i)
-            spans.push_back({ SpanType::Text, line.substr(i, next - i) });
+        spans.push_back({ SpanType::Text, line.substr(i, next - i) });
         i = next;
     }
     return spans;
@@ -326,57 +330,83 @@ std::vector<Block> ParseMarkdown(const std::string& markdown)
 
 namespace {
 
-void RenderSpan(const Span& span, float wrapWidth)
+// Push mono for code, bold for emphasis, dim for italic; else default font.
+void PushSpanStyle(SpanType type)
 {
-    // Push mono for code, bold for emphasis, else default font
-    if (span.type == SpanType::Code)
+    if (type == SpanType::Code)
     {
         ImGui::PushFont(ui::Fonts::Mono);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::U32(ui::Accent()));
     }
-    else if (span.type == SpanType::Bold)
+    else if (type == SpanType::Bold)
     {
         ImGui::PushFont(ui::Fonts::Bold);
         ImGui::PushStyleColor(ImGuiCol_Text, ui::U32(ui::col::TextBright));
     }
-    else if (span.type == SpanType::Italic)
+    else if (type == SpanType::Italic)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::U32(ui::col::TextDim));
     }
+}
 
-    if (wrapWidth > 0)
-        ImGui::PushTextWrapPos(wrapWidth);
-
-    ImGui::TextUnformatted(span.text.c_str());
-
-    // Undo pushes in reverse order
-    if (wrapWidth > 0)
-        ImGui::PopTextWrapPos();
-    if (span.type == SpanType::Code)
+void PopSpanStyle(SpanType type)
+{
+    if (type == SpanType::Code || type == SpanType::Bold)
     {
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }
-    else if (span.type == SpanType::Bold)
-    {
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-    }
-    else if (span.type == SpanType::Italic)
+    else if (type == SpanType::Italic)
     {
         ImGui::PopStyleColor();
     }
 }
 
+// Render inline spans as flowing text wrapped to `wrapWidth`. ImGui cannot reflow
+// mixed-style text on its own, so we lay the spans out word by word and break to a
+// new line whenever the next word would overrun the right edge. (The old approach
+// rendered each span with one SameLine + PushTextWrapPos, which collapsed to a 1px
+// wrap width near the right edge and printed text one character per line.)
 void RenderInlineSpans(const std::vector<Span>& spans, float wrapWidth)
 {
-    bool first = true;
+    const float startX = ImGui::GetCursorPosX();
+    const float avail  = (wrapWidth > 0) ? wrapWidth : ImGui::GetContentRegionAvail().x;
+    const float rightX = startX + avail;
+    const float spaceW = ImGui::CalcTextSize(" ").x;
+
+    bool atLineStart = true;  // next word starts a fresh (possibly wrapped) line
+    bool pendingSpace = false; // a separating space seen but not yet emitted
+
     for (const auto& s : spans)
     {
-        if (!first)
-            ImGui::SameLine(0, 0);
-        first = false;
-        RenderSpan(s, wrapWidth > 0 ? wrapWidth - ImGui::GetCursorPosX() : wrapWidth);
+        size_t i = 0;
+        while (i < s.text.size())
+        {
+            char c = s.text[i];
+            if (c == '\n') { atLineStart = true; pendingSpace = false; ++i; continue; }
+            if (c == ' ')  { pendingSpace = true; ++i; continue; }
+
+            size_t j = i;
+            while (j < s.text.size() && s.text[j] != ' ' && s.text[j] != '\n') ++j;
+            std::string word = s.text.substr(i, j - i);
+            i = j;
+
+            PushSpanStyle(s.type);
+            float wordW = ImGui::CalcTextSize(word.c_str()).x;
+            if (!atLineStart)
+            {
+                float gap = pendingSpace ? spaceW : 0.0f;
+                if (ImGui::GetCursorPosX() + gap + wordW > rightX)
+                    atLineStart = true;            // wrap: next item drops to a new line
+                else
+                    ImGui::SameLine(0.0f, gap);
+            }
+            ImGui::TextUnformatted(word.c_str());
+            PopSpanStyle(s.type);
+
+            atLineStart = false;
+            pendingSpace = false;
+        }
     }
 }
 

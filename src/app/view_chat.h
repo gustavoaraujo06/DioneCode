@@ -46,6 +46,10 @@ public:
     // conversation *except* the last empty assistant placeholder).
     std::vector<net::ChatMessage> GetOutgoingMessages() const;
 
+    // Set a hook invoked when the active conversation is switched (New / Load), so
+    // the owner can cancel any in-flight request before the conversation changes.
+    void SetOnSwitch(std::function<void()> fn) { onSwitch_ = std::move(fn); }
+
 private:
     void RenderSidebar();
     void RenderTranscript();
@@ -60,6 +64,7 @@ private:
     bool                      streaming_ = false;
 
     SendFn sendFn_;
+    std::function<void()> onSwitch_;     // cancel in-flight request on conversation switch
     core::Worker* worker_ = nullptr;     // for Cancel() from the Stop button
 
     // Conversation sidebar

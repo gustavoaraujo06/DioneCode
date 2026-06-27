@@ -43,4 +43,27 @@ fs::path HistoryDir()
     return dir;
 }
 
+fs::path WorkspacesPath() { return AppDataDir() / "workspaces.json"; }
+
+fs::path WorkspaceConversationsDir(const std::string& workspacePath)
+{
+    // Encode the absolute path into a single filesystem-safe folder name, e.g.
+    // "C:\dev\freedomit\freedom.gerenciador" -> "C--dev-freedomit-freedom.gerenciador".
+    std::string encoded;
+    encoded.reserve(workspacePath.size());
+    for (char c : workspacePath)
+    {
+        if (c == '\\' || c == '/' || c == ':')
+            encoded += '-';
+        else
+            encoded += c;
+    }
+    if (encoded.empty()) encoded = "default";
+
+    fs::path dir = AppDataDir() / "workspaces" / encoded;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
 } // namespace dione::core

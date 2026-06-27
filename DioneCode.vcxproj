@@ -172,6 +172,7 @@ if exist "$(VcpkgBinDir)" xcopy /Y /D "$(VcpkgBinDir)\*.dll" "$(OutDir)" &gt; nu
     <ClCompile Include="src\app\view_settings.cpp" />
     <ClCompile Include="src\agent\tools.cpp" />
     <ClCompile Include="src\agent\workspace.cpp" />
+    <ClCompile Include="src\agent\workspace_store.cpp" />
     <ClCompile Include="src\agent\permissions.cpp" />
     <ClCompile Include="src\agent\agent_loop.cpp" />
     <ClCompile Include="src\chat\conversation.cpp" />
@@ -184,6 +185,7 @@ if exist "$(VcpkgBinDir)" xcopy /Y /D "$(VcpkgBinDir)\*.dll" "$(OutDir)" &gt; nu
     <ClCompile Include="src\core\secret_store.cpp" />
     <!-- dione UI kit (vendored) -->
     <ClCompile Include="src\platform\dx11_app.cpp" />
+    <ClCompile Include="src\platform\file_dialog.cpp" />
     <ClCompile Include="src\ui\theme.cpp" />
     <ClCompile Include="src\ui\fonts.cpp" />
     <ClCompile Include="src\ui\widgets.cpp" />
@@ -204,6 +206,7 @@ if exist "$(VcpkgBinDir)" xcopy /Y /D "$(VcpkgBinDir)\*.dll" "$(OutDir)" &gt; nu
     <ClInclude Include="src\app\view_agent.h" />
     <ClInclude Include="src\agent\tools.h" />
     <ClInclude Include="src\agent\workspace.h" />
+    <ClInclude Include="src\agent\workspace_store.h" />
     <ClInclude Include="src\agent\permissions.h" />
     <ClInclude Include="src\agent\agent_loop.h" />
     <ClInclude Include="src\chat\conversation.h" />
@@ -215,6 +218,7 @@ if exist "$(VcpkgBinDir)" xcopy /Y /D "$(VcpkgBinDir)\*.dll" "$(OutDir)" &gt; nu
     <ClInclude Include="src\core\paths.h" />
     <ClInclude Include="src\core\secret_store.h" />
     <ClInclude Include="src\platform\dx11_app.h" />
+    <ClInclude Include="src\platform\file_dialog.h" />
     <ClInclude Include="src\ui\theme.h" />
     <ClInclude Include="src\ui\style.h" />
     <ClInclude Include="src\ui\fonts.h" />

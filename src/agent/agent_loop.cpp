@@ -8,6 +8,16 @@
 namespace dione::agent {
 using nlohmann::json;
 
+namespace {
+bool ToolEnabled(const AgentConfig& cfg, const std::string& name)
+{
+    if (cfg.enabledTools.empty()) return true; // empty == all tools enabled
+    for (const auto& t : cfg.enabledTools)
+        if (t == name) return true;
+    return false;
+}
+} // namespace
+
 std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
                                            const std::vector<net::ChatMessage>& messages,
                                            PermissionGate& gate,
@@ -45,6 +55,7 @@ std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
             json toolsArr = json::array();
             for (const auto& t : AllTools())
             {
+                if (!ToolEnabled(cfg, t.name)) continue;
                 json jt;
                 jt["type"] = "function";
                 jt["function"]["name"] = t.name;
@@ -66,13 +77,14 @@ std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
         std::vector<json> toolCalls;  // accumulated tool call dicts
 
         net::SseParser parser;
+        bool sawDone = false;
         auto onChunk = [&](const char* data, size_t len) -> bool
         {
             if (cancel.load()) return false;
             parser.Feed(data, len, [&](const std::string& payload)
             {
                 net::StreamDelta d = net::ParseStreamChunk(payload);
-                if (d.done) return;
+                if (d.done) { sawDone = true; return; }
                 if (!d.reasoning.empty())
                 {
                     reasoning += d.reasoning;
@@ -120,7 +132,9 @@ std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
                 }
                 catch (...) {}
             });
-            return !cancel.load();
+            // Stop reading as soon as the stream is complete ("[DONE]") so the
+            // socket isn't held open after the final token, or on cancel.
+            return !sawDone && !cancel.load();
         };
 
         auto onCancel = [&cancel]() -> bool { return cancel.load(); };
@@ -128,7 +142,7 @@ std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
         auto resp = http.PostStream(cfg.requestCfg.baseUrl + "/chat/completions",
                                     body, headers, onChunk, onCancel, 0);
 
-        if (resp.error == "cancelled" || cancel.load())
+        if (resp.cancelled || cancel.load())
         {
             if (sink) sink({ AgentEventType::Status, "cancelled", "" });
             break;
@@ -180,6 +194,15 @@ std::vector<net::ChatMessage> RunAgentLoop(const AgentConfig& cfg,
 
                 if (sink)
                     sink({ AgentEventType::ToolCallStarted, toolName + " " + toolArgs, toolName });
+
+                if (!ToolEnabled(cfg, toolName))
+                {
+                    if (sink)
+                        sink({ AgentEventType::ToolCallResult,
+                              "Tool disabled for this workspace", toolName });
+                    transcript.push_back({ "tool", "Tool disabled for this workspace.", "", toolId, "" });
+                    continue;
+                }
 
                 if (!gate.ShouldAutoApprove(toolName, destructive))
                 {

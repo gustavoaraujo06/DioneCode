@@ -46,6 +46,10 @@ struct AgentConfig
     std::string workspaceRoot;
     std::string systemPrompt;
     int maxIterations = 15;
+
+    // Names of the tools the agent may use. Empty means "all tools" (the default,
+    // preserving prior behaviour).
+    std::vector<std::string> enabledTools;
 };
 
 // Run the agent loop on a set of initial user messages (including system prompt

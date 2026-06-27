@@ -45,23 +45,51 @@ Worker::Worker() = default;
 
 Worker::~Worker()
 {
+    // Supersede + cancel so every run aborts, then join them all. Blocking here is
+    // fine (teardown), and joining guarantees no thread touches us after we die.
+    epoch_.fetch_add(1);
     cancel_.store(true);
-    JoinThread();
+    if (run_.thread.joinable())
+        run_.thread.join();
+    for (auto& r : retired_)
+        if (r.thread.joinable())
+            r.thread.join();
 }
 
-void Worker::JoinThread()
+void Worker::ReapFinishedRuns()
 {
-    if (thread_.joinable())
-        thread_.join();
+    for (auto it = retired_.begin(); it != retired_.end();)
+    {
+        if (it->done && it->done->load())
+        {
+            if (it->thread.joinable())
+                it->thread.join(); // already returned — join is immediate
+            it = retired_.erase(it);
+        }
+        else
+            ++it;
+    }
 }
 
 void Worker::StartChat(std::string apiKey, net::RequestConfig cfg,
                        std::vector<net::ChatMessage> messages)
 {
-    // Cancel and finish any previous request before starting a new one.
-    cancel_.store(true);
-    JoinThread();
-    cancel_.store(false);
+    // A fresh run id supersedes any in-flight run, which sees the epoch change in
+    // its onChunk/onCancel and aborts promptly. The UI thread never blocks here.
+    const uint64_t myEpoch = epoch_.fetch_add(1) + 1;
+    cancel_.store(false); // Stop applies to the run we're about to start
+
+    // Retire the previous run: join it if it already finished, otherwise park it
+    // for lazy reaping so we never wait on a still-running request.
+    if (run_.thread.joinable())
+    {
+        if (run_.done && run_.done->load())
+            run_.thread.join();
+        else
+            retired_.push_back(std::move(run_));
+    }
+    run_ = Run{};
+    ReapFinishedRuns();
 
     {
         std::lock_guard<std::mutex> lock(mtx_);
@@ -70,13 +98,23 @@ void Worker::StartChat(std::string apiKey, net::RequestConfig cfg,
     }
 
     busy_.store(true);
-    thread_ = std::thread(&Worker::RunChat, this, std::move(apiKey), std::move(cfg),
-                          std::move(messages));
+    run_.done   = std::make_shared<std::atomic<bool>>(false);
+    run_.thread = std::thread(&Worker::RunChat, this, myEpoch, run_.done,
+                              std::move(apiKey), std::move(cfg), std::move(messages));
 }
 
 void Worker::Cancel()
 {
     cancel_.store(true);
+}
+
+void Worker::Interrupt()
+{
+    // Abandon the in-flight run without waiting: bump the epoch so its remaining
+    // events are dropped by the consumer (and it aborts), and clear busy so the UI
+    // no longer considers a run active. The thread is reaped by the next StartChat.
+    epoch_.fetch_add(1);
+    busy_.store(false);
 }
 
 std::vector<StreamEvent> Worker::Poll()
@@ -91,15 +129,19 @@ std::vector<StreamEvent> Worker::Poll()
     return out;
 }
 
-void Worker::Push(EventType type, std::string text)
+void Worker::Push(uint64_t epoch, EventType type, std::string text)
 {
     std::lock_guard<std::mutex> lock(mtx_);
-    queue_.push(StreamEvent{ type, std::move(text) });
+    queue_.push(StreamEvent{ type, std::move(text), epoch });
 }
 
-void Worker::RunChat(std::string apiKey, net::RequestConfig cfg,
-                     std::vector<net::ChatMessage> messages)
+void Worker::RunChat(uint64_t epoch, DoneFlag done, std::string apiKey,
+                     net::RequestConfig cfg, std::vector<net::ChatMessage> messages)
 {
+    // This run must abort if it has been superseded (a newer run started, or the
+    // UI interrupted us) or if the user pressed Stop.
+    auto aborted = [&]() -> bool { return cancel_.load() || epoch_.load() != epoch; };
+
     net::HttpClient http;
     const std::string url  = cfg.baseUrl + "/chat/completions";
     const std::string body = net::BuildChatRequestBody(cfg, messages);
@@ -107,9 +149,10 @@ void Worker::RunChat(std::string apiKey, net::RequestConfig cfg,
 
     if (apiKey.empty())
     {
-        Push(EventType::Error, "No API key set. Add one in Settings.");
-        Push(EventType::Done, "");
-        busy_.store(false);
+        Push(epoch, EventType::Error, "No API key set. Add one in Settings.");
+        Push(epoch, EventType::Done, "");
+        if (epoch_.load() == epoch) busy_.store(false);
+        done->store(true);
         return;
     }
 
@@ -118,13 +161,14 @@ void Worker::RunChat(std::string apiKey, net::RequestConfig cfg,
         net::SseParser parser;
         // Buffer for incomplete trailing UTF-8 bytes that span SSE event boundaries
         std::string utf8Pending;
+        bool sawDone = false;
         auto onChunk = [&](const char* data, size_t len) -> bool
         {
             parser.Feed(data, len, [&](const std::string& payload)
             {
                 net::StreamDelta d = net::ParseStreamChunk(payload);
-                if (d.done) return;
-                if (!d.reasoning.empty()) Push(EventType::Reasoning, d.reasoning);
+                if (d.done) { sawDone = true; return; }
+                if (!d.reasoning.empty()) Push(epoch, EventType::Reasoning, d.reasoning);
                 if (!d.content.empty())
                 {
                     // Buffer the content and emit only complete UTF-8 sequences
@@ -134,40 +178,43 @@ void Worker::RunChat(std::string apiKey, net::RequestConfig cfg,
                                      ? utf8Pending.size() - incomplete : 0;
                     if (emitLen > 0)
                     {
-                        Push(EventType::Token, utf8Pending.substr(0, emitLen));
+                        Push(epoch, EventType::Token, utf8Pending.substr(0, emitLen));
                         utf8Pending.erase(0, emitLen);
                     }
                 }
             });
-            return !cancel_.load();
+            // Stop reading the moment the stream is logically complete ("[DONE]")
+            // or the run is superseded/cancelled — never hold the socket open.
+            return !sawDone && !aborted();
         };
-        auto onCancel = [&]() -> bool { return cancel_.load(); };
+        auto onCancel = [&]() -> bool { return aborted(); };
 
         net::HttpResponse resp = http.PostStream(url, body, headers, onChunk, onCancel, 0);
 
         // Flush any remaining buffered bytes after the stream ends
         if (!utf8Pending.empty())
-            Push(EventType::Token, utf8Pending);
+            Push(epoch, EventType::Token, utf8Pending);
 
-        if (resp.error == "cancelled")
-            Push(EventType::Status, "cancelled");
+        if (resp.cancelled)
+            Push(epoch, EventType::Status, "cancelled");
         else if (!resp.error.empty())
-            Push(EventType::Error, resp.error);
+            Push(epoch, EventType::Error, resp.error);
         else if (resp.status < 200 || resp.status >= 300)
-            Push(EventType::Error, "HTTP " + std::to_string(resp.status));
+            Push(epoch, EventType::Error, "HTTP " + std::to_string(resp.status));
     }
     else
     {
         net::HttpResponse resp = http.Post(url, body, headers, cfg.timeoutSec);
         net::ChatResult cr = net::ParseChatResponse(resp.body, resp.status);
         if (!cr.error.empty())
-            Push(EventType::Error, cr.error);
+            Push(epoch, EventType::Error, cr.error);
         else
-            Push(EventType::Token, cr.content);
+            Push(epoch, EventType::Token, cr.content);
     }
 
-    Push(EventType::Done, "");
-    busy_.store(false);
+    Push(epoch, EventType::Done, "");
+    if (epoch_.load() == epoch) busy_.store(false);
+    done->store(true);
 }
 
 } // namespace dione::core
